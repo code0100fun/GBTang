@@ -420,8 +420,8 @@ gameboy2hdmi u_hdmi(
     .lcd_data(gb_lcd_data_gb),
     .lcd_vsync(gb_lcd_vsync),
     // Audio (MiSTer: signed 16-bit)
-    .audio_l(gb_audio_l),
-    .audio_r(gb_audio_r),
+    .audio_l(gb_reset ? 16'd0 : gb_audio_l),
+    .audio_r(gb_reset ? 16'd0 : gb_audio_r),
     // Config
     .i_reg_aspect_ratio(1'b0),
     .overlay(overlay),
@@ -437,12 +437,22 @@ gameboy2hdmi u_hdmi(
 );
 
 // IOSys RISC-V state machine
-localparam RV_IDLE_REQ0 = 3'd0;
-localparam RV_WAIT0_REQ1 = 3'd1;
-localparam RV_DATA0 = 3'd2;
-localparam RV_WAIT1 = 3'd3;
-localparam RV_DATA1 = 3'd4;
-reg [2:0]   rvst;
+// At 1:1 clock ratio (clk_sys for both iosys and SDRAM), we need wait states
+// after SDRAM ack before rv_dout is valid. SDRAM pipeline:
+//   cycle[2]=RAS, cycle[4]=CAS+ack(visible cycle[5]), cycle[1]=DATA capture
+// rv_dout updated at cycle[1] (non-blocking), valid from cycle[2].
+// So after ack at cycle[5], we wait 2 extra cycles (DATA_W1, DATA_W2)
+// before capturing rv_dout at cycle[2].
+localparam RV_IDLE_REQ0   = 4'd0;
+localparam RV_WAIT0_REQ1  = 4'd1;
+localparam RV_DATA0_W1    = 4'd2;  // wait: rv_dout not yet valid
+localparam RV_DATA0_W2    = 4'd3;  // wait: rv_dout being updated this cycle
+localparam RV_DATA0       = 4'd4;  // capture rv_dout -> rv_dout0
+localparam RV_WAIT1       = 4'd5;
+localparam RV_DATA1_W1    = 4'd6;  // wait: rv_dout not yet valid
+localparam RV_DATA1_W2    = 4'd7;  // wait: rv_dout being updated this cycle
+localparam RV_DATA1       = 4'd8;  // assert rv_ready
+reg [3:0]   rvst;
 
 always @(posedge clk_sys) begin
     if (~sys_resetn) begin
@@ -488,10 +498,13 @@ always @(posedge clk_sys) begin
                     rv_ds <= rv_wstrb[3:2];
                 end else begin
                     rv_ds <= 2'b11;
-                    rvst <= RV_DATA0;
+                    rvst <= RV_DATA0_W1;
                 end
             end
         end
+
+        RV_DATA0_W1: rvst <= RV_DATA0_W2;
+        RV_DATA0_W2: rvst <= RV_DATA0;
 
         RV_DATA0: begin
             rv_dout0 <= rv_dout;
@@ -504,8 +517,11 @@ always @(posedge clk_sys) begin
                     rv_ready <= 1;
                     rvst <= RV_IDLE_REQ0;
                 end else
-                    rvst <= RV_DATA1;
+                    rvst <= RV_DATA1_W1;
             end
+
+        RV_DATA1_W1: rvst <= RV_DATA1_W2;
+        RV_DATA1_W2: rvst <= RV_DATA1;
 
         RV_DATA1: begin
             rv_ready <= 1;
@@ -518,7 +534,7 @@ always @(posedge clk_sys) begin
 end
 
 // IOSys menu and ROM loading
-iosys #(.COLOR_LOGO(15'b01100_00000_01000), .CORE_ID(3), .FREQ(63_000_000))
+iosys #(.COLOR_LOGO(15'b01100_00000_01000), .CORE_ID(1), .FREQ(63_000_000))
     iosys (
     .clk(clk_sys), .hclk(hclk), .resetn(sys_resetn),
 
@@ -541,33 +557,19 @@ iosys #(.COLOR_LOGO(15'b01100_00000_01000), .CORE_ID(3), .FREQ(63_000_000))
     .sd_clk(sd_clk), .sd_cmd(sd_cmd), .sd_dat0(sd_dat0), .sd_dat1(sd_dat1),
     .sd_dat2(sd_dat2), .sd_dat3(sd_dat3),
 
-    .o_reg_enhanced_apu(),
-
-    // Wishbone — unused
-    .i_wb_ack(1'b0),
-    .i_wb_stall(1'b0),
-    .i_wb_idata(32'd0),
-    .i_wb_err(1'b0),
-    .o_wb_cyc(),
-    .o_wb_stb(),
-    .o_wb_we(),
-    .o_wb_addr(),
-    .o_wb_odata(),
-    .o_wb_sel(),
-
-    .o_cheats_enabled(),
-    .o_cheats_loaded(),
-    .o_dbg_led(),
-    .o_sys_type(),
-    .o_reg_aspect_ratio(),
-    .o_reg_load_bsram()
+    .flash_loaded_out(flash_loaded_dbg),
+    .rv_active_out(rv_active_dbg)
 );
 
 `endif
 
-// LED: heartbeat + loading indicator
-reg [23:0] led_cnt;
-always @(posedge clk_sys) led_cnt <= led_cnt + 1;
-assign led = {loading, led_cnt[23]};
+// LED debug: LED active-low on Tang Nano 20K
+// LED0 (led[0]): RV activity (blinks if PicoRV32 is running)
+// LED1 (led[1]): flash_loaded (ON=loaded, OFF=not loaded)
+// Both LEDs alternate-blink at ~1Hz to confirm new bitstream
+wire flash_loaded_dbg, rv_active_dbg;
+reg [25:0] verify_cnt;
+always @(posedge clk_sys) verify_cnt <= verify_cnt + 1;
+assign led = ~{flash_loaded_dbg ^ verify_cnt[25], rv_active_dbg ^ verify_cnt[25]};
 
 endmodule

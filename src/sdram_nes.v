@@ -235,10 +235,11 @@ always @(posedge clk) begin
             end
         end 
         if (normal) begin
-            if (clkref & ~clkref_r)             // go to cycle 5 after clkref posedge
-                cycle[5:0] <= 6'b10_0000;
-            else
-                cycle[5:0] <= {cycle[4:0], cycle[5]};
+            // Free-running 6-state cycle counter.
+            // Original design reset to cycle[5] on clkref posedge, but at 63 MHz
+            // with ce ~15 clocks (not a multiple of 6), the reset can disrupt
+            // in-progress RV SDRAM accesses, corrupting PicoRV32 instruction fetches.
+            cycle[5:0] <= {cycle[4:0], cycle[5]};
             refresh_cnt <= refresh_cnt + 1'd1;
             
             // RAS
