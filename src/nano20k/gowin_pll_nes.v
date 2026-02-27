@@ -42,11 +42,11 @@ rPLL rpll_inst (
 
 defparam rpll_inst.FCLKIN = "27";
 defparam rpll_inst.DYN_IDIV_SEL = "false";
-defparam rpll_inst.IDIV_SEL = 4;
+defparam rpll_inst.IDIV_SEL = 8;     // IDIV=9: PFD = 27/9 = 3 MHz
 defparam rpll_inst.DYN_FBDIV_SEL = "false";
-defparam rpll_inst.FBDIV_SEL = 11;
+defparam rpll_inst.FBDIV_SEL = 3;    // FBDIV=4: CLKOUT = 27*4/9 = 12 MHz (fclk)
 defparam rpll_inst.DYN_ODIV_SEL = "false";
-defparam rpll_inst.ODIV_SEL = 8;
+defparam rpll_inst.ODIV_SEL = 48;    // Fvco = 576 MHz, CLKOUTD3 = 4 MHz (GB clk)
 defparam rpll_inst.PSDA_SEL = "1010";
 defparam rpll_inst.DYN_DA_EN = "false";
 defparam rpll_inst.DUTYDA_SEL = "1000";
