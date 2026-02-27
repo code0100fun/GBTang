@@ -2,102 +2,80 @@
 
 ## Status
 
-Half-converted from NESTang to Game Boy. The VerilogBoy `boy` module is instantiated
-in `nestang_top.sv` and `gameboy2hdmi.sv` is complete, but the project does not build
-or run yet due to the issues below.
+Switched from VerilogBoy to MiSTer's gb.v core. Build succeeds on Tang Nano 20K
+(GW2AR-18C) with comfortable resource margins:
 
-## Issues
+- Logic (LUT): 9,327 / 20,736 (45%)
+- Register (DFF): 3,964 / 15,915 (25%)
+- BSRAM: 14 / 46 (31%)
 
-### 1. Fix PLL to Game Boy frequency
+Bitstream generated. **Not yet tested on hardware** — needs HDMI verification.
 
-**File:** `src/nano20k/gowin_pll_nes.v`, `nestang_top.sv:215`
+## Next Steps
 
-The PLL still generates the NES master clock (~21.6 MHz). VerilogBoy needs a
-**4.194304 MHz** clock. The SDRAM controller also needs a fast clock (e.g. 3x the
-core clock or higher). Need to either:
-- Reconfigure the Gowin rPLL to output ~4.19 MHz (and a suitable SDRAM clock), or
-- Keep a fast PLL output and use a clock divider to derive the GB clock
+### 1. Hardware verification
 
-The HDMI PLL (371.25 MHz / 74.25 MHz pixel clock) is fine and doesn't need changing.
+Flash `impl/pnr/nestang_nano20k.fs` and verify:
+- [ ] HDMI menu appears (iosys overlay)
+- [ ] .gb ROM loads from SD card
+- [ ] Game boots (no Nintendo logo — boot ROM skipped)
+- [ ] Display renders (DMG green palette)
+- [ ] Controller responds (SNES and DS2)
+- [ ] Audio plays
 
-### 2. Fix address bus width mismatch
+### 2. Debug any issues found during verification
 
-**File:** `nestang_top.sv:263`
+Likely areas to investigate if things don't work:
+- **No display**: Check gameboy2hdmi.sv pixel capture (lcd_clkena strobe timing)
+- **No game boot**: Check ROM loader -> cart_top bridge (8-bit to 16-bit ioctl_dout)
+- **No controller**: Check joy_p54/joy_din mapping in nestang_top.sv
+- **No audio**: MiSTer outputs signed 16-bit PCM; verify HDMI encoder expects same
+- **SDRAM issues**: Check clkref generation from ce pulses, verify CRAM port A wiring
 
-`boy.a` outputs a 16-bit address `[15:0]`, but it's connected to `memory_addr_cpu`
-which is declared as `[21:0]` (22-bit, sized for NES SDRAM addressing). The upper
-6 bits are undriven. Need to either:
-- Pad the 16-bit address to 22 bits (zero-extend), or
-- Resize `memory_addr_cpu` to 16 bits and update the SDRAM arbiter connection
+### 3. Timing analysis
 
-### 3. Fix key input width mismatch
+Review `impl/pnr/nestang_nano20k.tr.html` for timing violations at 63 MHz.
+The MiSTer core was designed for faster Cyclone V — may have paths that need
+pipelining on Gowin GW2AR.
 
-**File:** `nestang_top.sv:269`
+---
 
-`boy.key` expects `[7:0]` encoding 8 Game Boy buttons (active high):
-- `[7:4]` = Down, Up, Left, Right
-- `[3:0]` = Start, Select, B, A
+## Optimizations (not blocking)
 
-Currently connected to `joypad1_data` which is `[4:0]` (NES joypad layout). Need to
-map the SNES/DS2 controller buttons (`joy1_btns[11:0]`) to the Game Boy 8-bit layout.
+### Reduce WRAM to 8KB (DMG)
+MiSTer's gb.v allocates 32KB WRAM (GBC size). DMG only needs 8KB.
+Change wram dpram from addr_width=15 to addr_width=13. Saves 2 BSRAM blocks.
 
-### 4. Rewrite ROM loader for Game Boy
+### Reduce VRAM to single bank (DMG)
+MiSTer's gb.v has dual VRAM banks for GBC. DMG only uses one.
+Remove vram1 instance and tie off bank 1 signals. Saves 1 BSRAM block.
 
-**File:** `src/game_loader.v`, `nestang_top.sv:327-339`
+---
 
-`GameLoader` parses iNES headers (16-byte NES ROM header with mapper flags, PRG/CHR
-sizes, etc.). Game Boy ROMs (.gb) have no equivalent header — the ROM data starts at
-offset 0 and is loaded directly into cartridge address space (0x0000-0x7FFF, banked).
-The cartridge header at 0x0100-0x014F contains the ROM size byte at 0x0148 and RAM
-size at 0x0149, but for basic operation we can just stream the raw bytes into SDRAM.
+## Future Enhancements
 
-Need to either simplify `GameLoader` to pass through raw bytes, or write a minimal
-GB-specific loader.
+### Add GBC (Game Boy Color) support
+Currently DMG only (isGBC=0). GBC requires:
+- 15-bit RGB framebuffer in gameboy2hdmi.sv (currently 2-bit)
+- Double-speed mode support (ce_2x path)
+- Additional VRAM bank, WRAM banks already wired in gb.v
 
-### 5. Adapt SDRAM controller for Game Boy
+### Add boot ROM support
+Currently boot ROM is disabled (games boot directly). To add:
+- Include DMG/CGB boot ROM data (loaded from SD or embedded in bitstream)
+- Set `boot_rom_enabled = 1` on reset
+- Re-add boot ROM dpram_dif and download logic in gb.v
 
-**File:** `src/sdram_nes.v`, `nestang_top.sv:305-324`
+### Add battery save persistence (CRAM to SD card)
+Game save data (CRAM) is currently lost on power-off. Need to:
+- Detect games with battery saves (`has_save` from cart.v)
+- Save CRAM contents to SD card via iosys RISC-V core on game exit/power-off
+- Load CRAM from SD card on game start
 
-`sdram_nes` is a dual-channel controller (port A for NES PPU, port B for NES CPU)
-timed around the NES clock cycle. VerilogBoy handles VRAM, WRAM, OAM, and high RAM
-internally — only the **external bus** (cartridge ROM 0x0000-0x7FFF and cartridge RAM
-0xA000-0xBFFF) goes through the `a`/`din`/`dout`/`rd`/`wr` ports.
+### Add save state support
+MiSTer's gb.v has full save state infrastructure (currently stripped).
+Re-enabling requires savestate storage backend and iosys menu integration.
 
-The SDRAM arbiter needs to:
-- Service Game Boy external bus reads/writes (single channel, not dual)
-- Continue servicing the RISC-V softcore for ROM loading and menu
-- Work at the new clock frequency
-- Tie off or remove the unused PPU port (port A)
-
-### 6. Clean up dead NES code
-
-**Files:** `build.tcl`, `nestang_top.sv`
-
-The build still compiles NES-specific modules that are no longer used:
-- `src/nes.v` (NES core)
-- `src/ppu.v`, `src/apu.v` (NES PPU/APU)
-- `src/cart.sv` (NES cartridge/mapper logic)
-- `src/t65/` (6502 CPU)
-- `src/mappers/` (all NES mappers: MMC1-5, Namco, Sachen, etc.)
-
-`nestang_top.sv` also has many unused NES signal declarations (color, sample,
-scanline, cycle, joypad_out, joypad_clock, mapper_flags, etc.) and NES-specific
-cheat/wishbone bus wiring.
-
-Should be removed from `build.tcl` and cleaned out of the top-level to reduce
-synthesis time and eliminate warnings.
-
-### 7. Add VerilogBoy RTL to the build
-
-**File:** `build.tcl`
-
-The VerilogBoy RTL files (`VerilogBoy/rtl/*.v`) are not listed in `build.tcl`. The
-`boy` module is instantiated in `nestang_top.sv` but its source files are never added
-to the build. Need to add:
-- `VerilogBoy/rtl/boy.v` (top-level)
-- `VerilogBoy/rtl/cpu.v`, `alu.v`, `control.v`, `regfile.v` (CPU)
-- `VerilogBoy/rtl/ppu.v` (Game Boy PPU)
-- `VerilogBoy/rtl/sound.v`, `sound_*.v` (audio)
-- `VerilogBoy/rtl/timer.v`, `serial.v`, `dma.v` (peripherals)
-- `VerilogBoy/rtl/brom.v`, `singleport_ram.v` (memory)
-- `VerilogBoy/rtl/mbc5.v` (mapper — though not yet wired up)
+### Add Game Genie / Game Shark cheat support
+MiSTer's `cheatcodes.sv` is present but stubbed (gg_en=0).
+Needs cheat code input UI through iosys menu.

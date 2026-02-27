@@ -5,17 +5,16 @@
 //Part Number: GW2AR-LV18QN88C8/I7
 //Device: GW2AR-18
 //Device Version: C
-//Created Time: Fri Apr  5 10:42:16 2024
 
-module gowin_pll_nes (clkout, clkoutp, clkoutd3, clkin);
+module gowin_pll_nes (clkout, clkoutp, lock, clkin);
 
-output clkout;
-output clkoutp;
-output clkoutd3;
-input clkin;
+output clkout;      // 63 MHz system clock
+output clkoutp;     // 63 MHz phase-shifted for SDRAM
+output lock;
+input clkin;        // 27 MHz board oscillator
 
-wire lock_o;
 wire clkoutd_o;
+wire clkoutd3_o;
 wire gw_vcc;
 wire gw_gnd;
 
@@ -24,10 +23,10 @@ assign gw_gnd = 1'b0;
 
 rPLL rpll_inst (
     .CLKOUT(clkout),
-    .LOCK(lock_o),
+    .LOCK(lock),
     .CLKOUTP(clkoutp),
     .CLKOUTD(clkoutd_o),
-    .CLKOUTD3(clkoutd3),
+    .CLKOUTD3(clkoutd3_o),
     .RESET(gw_gnd),
     .RESET_P(gw_gnd),
     .CLKIN(clkin),
@@ -40,13 +39,16 @@ rPLL rpll_inst (
     .FDLY({gw_vcc,gw_vcc,gw_vcc,gw_vcc})
 );
 
+// 27 MHz * 7 / 3 = 63 MHz
+// PFD = 27/3 = 9 MHz (min 3 MHz OK)
+// VCO = 63 * 8 = 504 MHz (range 500-1250 MHz OK)
 defparam rpll_inst.FCLKIN = "27";
 defparam rpll_inst.DYN_IDIV_SEL = "false";
-defparam rpll_inst.IDIV_SEL = 8;     // IDIV=9: PFD = 27/9 = 3 MHz
+defparam rpll_inst.IDIV_SEL = 2;      // IDIV = 3
 defparam rpll_inst.DYN_FBDIV_SEL = "false";
-defparam rpll_inst.FBDIV_SEL = 3;    // FBDIV=4: CLKOUT = 27*4/9 = 12 MHz (fclk)
+defparam rpll_inst.FBDIV_SEL = 6;     // FBDIV = 7
 defparam rpll_inst.DYN_ODIV_SEL = "false";
-defparam rpll_inst.ODIV_SEL = 48;    // Fvco = 576 MHz, CLKOUTD3 = 4 MHz (GB clk)
+defparam rpll_inst.ODIV_SEL = 8;      // VCO = 504 MHz, CLKOUT = 63 MHz
 defparam rpll_inst.PSDA_SEL = "1010";
 defparam rpll_inst.DYN_DA_EN = "false";
 defparam rpll_inst.DUTYDA_SEL = "1000";

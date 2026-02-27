@@ -18,7 +18,7 @@ import configPackage::*;
 
 module sdram_nes #(
     // Clock frequency, max 66.7Mhz with current set of T_xx/CAS parameters.
-    parameter         FREQ = 12_000_000,
+    parameter         FREQ = 63_000_000,
 
     parameter [4:0]   CAS  = 4'd2,     // 2/3 cycles, set in mode register
     parameter [4:0]   T_WR = 4'd2,     // 2 cycles, write recovery
@@ -91,8 +91,8 @@ localparam CMD_PreCharge=4'b0010;
 localparam [2:0] BURST_LEN = 3'b0;      // burst length 1
 localparam BURST_MODE = 1'b0;           // sequential
 localparam [10:0] MODE_REG = {4'b0, CAS[2:0], BURST_MODE, BURST_LEN};
-// 64ms/8192 rows = 7.8us -> 500 cycles@64.8MHz
-localparam RFRSH_CYCLES = 9'd93;
+// 64ms/8192 rows = 7.8us -> 490 cycles@63MHz
+localparam RFRSH_CYCLES = 9'd490;
 
 // state
 reg [16:0] cycle;       // one hot encoded

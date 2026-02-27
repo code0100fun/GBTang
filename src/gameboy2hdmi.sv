@@ -1,22 +1,20 @@
-// NES video and sound to HDMI converter
+// Game Boy video and sound to HDMI converter
 // nand2mario, 2022.9
-// Modified by @fjpolo, 2025.03
+// Modified for MiSTer gb.v LCD interface
 `timescale 1ns / 1ps
 
 module gameboy2hdmi (
-    input clk,             // Main clock (Game Boy clock)
+    input clk,             // System clock (63 MHz)
     input resetn,
 
-    // Game Boy video signals
-    input gameboy_hs,      // Horizontal Sync
-    input gameboy_vs,      // Vertical Sync
-    input gameboy_cpl,     // Pixel Latch
-    input [1:0] gameboy_pixel, // Pixel Data (2-bit)
-    input gameboy_valid,   // Pixel Valid
+    // MiSTer LCD interface
+    input lcd_clkena,      // Single-cycle pixel strobe
+    input [1:0] lcd_data,  // 2-bit DMG pixel data
+    input lcd_vsync,       // Vertical sync
 
-    // Game Boy audio signals
-    input [15:0] gameboy_left,  // Left Audio
-    input [15:0] gameboy_right, // Right Audio
+    // Audio (signed 16-bit from MiSTer gbc_snd)
+    input [15:0] audio_l,
+    input [15:0] audio_r,
 
     // Aspect Ratio
     input wire i_reg_aspect_ratio,
@@ -58,7 +56,7 @@ localparam CLKPERNS = (1.0/CLKFRQ)*1000000.0;
 localparam int POWERUPCYCLES = $rtoi($ceil( POWERUPNS/CLKPERNS ));
 
 // Main clock frequency
-localparam FREQ=27_000_000;      // at least 10x baudrate
+localparam FREQ=63_000_000;      // system clock frequency
 // localparam FREQ=37_800_000;
 
 // UART baudrate: BAUDRATE <= FREQ/10
@@ -121,12 +119,13 @@ end
 
 //
 // Data input and initial background loading
+// MiSTer lcd_clkena: single-cycle pulse per pixel at clk rate
 //
-logic r_gameboy_valid;
-logic r_gameboy_cpl;
-logic [1:0] r_gameboy_pixel;
+reg lcd_vsync_r;
 
 always @(posedge clk) begin
+    lcd_vsync_r <= lcd_vsync;
+
     if (~resetn) begin
         initializing <= 1;
         init_y <= 0;
@@ -141,18 +140,21 @@ always @(posedge clk) begin
         mem_portA_addr <= {init_y, init_x};
         mem_portA_wdata <= 0;          // grey
     end else begin
-        r_gameboy_valid <= gameboy_valid;
-        r_gameboy_cpl <= gameboy_cpl;
-        r_gameboy_pixel <= gameboy_pixel;
-
         mem_portA_we <= 1'b0;
-        if ((r_gameboy_valid != gameboy_valid || r_gameboy_cpl != gameboy_cpl) && gameboy_valid && gameboy_cpl) begin
+
+        // Reset position on vsync rising edge
+        if (lcd_vsync & ~lcd_vsync_r) begin
+            init_x <= 0;
+            init_y <= 0;
+        end
+
+        // Write pixel on lcd_clkena strobe
+        if (lcd_clkena) begin
             mem_portA_addr <= {init_y, init_x};
-            mem_portA_wdata <= gameboy_pixel;
+            mem_portA_wdata <= lcd_data;
             mem_portA_we <= 1'b1;
             init_x <= (init_x == 159) ? 0 : init_x + 1;
             init_y <= (init_x == 159) ? init_y + 1 : init_y;
-            if (init_y == 144) init_y <= 0;
         end
     end
 end
@@ -175,9 +177,9 @@ end
 
 reg [15:0] audio_sample_word [1:0], audio_sample_word0 [1:0];
 always @(posedge clk_pixel) begin        // crossing clock domain
-    audio_sample_word0[0] <= gameboy_left;
+    audio_sample_word0[0] <= audio_l;
     audio_sample_word[0] <= audio_sample_word0[0];
-    audio_sample_word0[1] <= gameboy_right;
+    audio_sample_word0[1] <= audio_r;
     audio_sample_word[1] <= audio_sample_word0[1];
 end
 

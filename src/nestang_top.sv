@@ -1,6 +1,6 @@
 //
 // GBTang top level — Game Boy on Tang Nano 20K / Primer 25K
-// Based on NESTang by nand2mario, converted to Game Boy using VerilogBoy
+// Uses MiSTer gb.v core with clock-enable architecture
 //
 
 import configPackage::*;
@@ -71,83 +71,18 @@ module nestang_top (
 );
 
 ///////////////////////////
-// Game Boy signals
-///////////////////////////
-
-reg gb_reset = 1;
-reg clkref;
-
-// Game Boy external bus (cartridge interface from boy.v)
-wire [15:0] gb_a;
-wire [7:0] gb_dout;
-wire [7:0] gb_din;
-wire gb_wr, gb_rd;
-
-// Game Boy video
-wire gameboy_hs;
-wire gameboy_vs;
-wire gameboy_cpl;
-wire [1:0] gameboy_pixel;
-wire gameboy_valid;
-
-// Game Boy audio
-wire [15:0] gameboy_left;
-wire [15:0] gameboy_right;
-
-// SDRAM
-wire sdram_busy;
-
-// Loader
-wire loading;
-wire [7:0] loader_do;
-wire loader_do_valid;
-wire [21:0] loader_addr;
-wire [7:0] loader_write_data;
-reg loading_r;
-always @(posedge clk) loading_r <= loading;
-wire loader_reset = loading & ~loading_r;
-wire loader_write;
-wire [63:0] loader_flags;
-wire loader_done, loader_fail;
-wire loader_busy;
-
-// IOSys RISC-V softcore
-wire        rv_valid;
-reg         rv_ready;
-wire [22:0] rv_addr;
-wire [31:0] rv_wdata;
-wire [3:0]  rv_wstrb;
-reg  [15:0] rv_dout0;
-wire [31:0] rv_rdata = {rv_dout, rv_dout0};
-reg         rv_valid_r;
-reg         rv_word;
-reg         rv_req;
-wire        rv_req_ack;
-wire [15:0] rv_dout;
-reg [1:0]   rv_ds;
-reg         rv_new_req;
-
-// Controllers — SNES layout [11:0] = R L X A Right Left Down Up Start Select Y B
-wor [11:0] joy1_btns, joy2_btns;
-
-// Game Boy button mapping from SNES controller layout
-// gb_key[7:0] active-high: Down Up Left Right Start Select B A
-wire [7:0] gb_key = {joy1_btns[5], joy1_btns[4], joy1_btns[6], joy1_btns[7],
-                     joy1_btns[3], joy1_btns[2], joy1_btns[0], joy1_btns[8]};
-
-///////////////////////////
 // Clocks
 ///////////////////////////
 
-wire clk;       // ~4.219 MHz Game Boy clock
-wire fclk;      // 3x clk = ~12.656 MHz SDRAM clock
+wire clk_sys;   // 63 MHz system clock
 wire hclk;      // 720p pixel clock: 74.25 MHz
 wire hclk5;     // 5x pixel clock: 371.25 MHz
 wire clk27;
+wire pll_lock;
 
 reg sys_resetn = 0;
 reg [7:0] reset_cnt = 255;
-always @(posedge clk) begin
+always @(posedge clk_sys) begin
     reset_cnt <= reset_cnt == 0 ? 0 : reset_cnt - 1;
     if (reset_cnt == 0)
         sys_resetn <= ~(joy1_btns[5] && joy1_btns[3]);  // Select + Up = reset
@@ -157,10 +92,10 @@ end
 
 `ifdef PRIMER
 gowin_pll_27 pll_27 (.clkin(sys_clk), .clkout0(clk27));
-gowin_pll_nes pll_nes (.clkin(sys_clk), .clkout0(clk), .clkout1(fclk), .clkout2(O_sdram_clk));
+gowin_pll_nes pll_nes (.clkin(sys_clk), .clkout(clk_sys), .clkoutp(O_sdram_clk), .lock(pll_lock));
 `else
 assign clk27 = sys_clk;
-gowin_pll_nes pll_nes(.clkin(sys_clk), .clkoutd3(clk), .clkout(fclk), .clkoutp(O_sdram_clk));
+gowin_pll_nes pll_nes(.clkin(sys_clk), .clkout(clk_sys), .clkoutp(O_sdram_clk), .lock(pll_lock));
 `endif
 
 gowin_pll_hdmi pll_hdmi (
@@ -176,115 +111,269 @@ CLKDIV #(.DIV_MODE(5)) div5 (
 );
 
 `else
-assign clk = sys_clk;
-assign fclk = sys_clk;
+assign clk_sys = sys_clk;
 `endif
 
 ///////////////////////////
-// MBC5 bank controller
+// Clock Enable Generator
 ///////////////////////////
 
-wire [22:14] mbc_rom_a;
-wire [16:13] mbc_ram_a;
-wire mbc_rom_cs_n;
-wire mbc_ram_cs_n;
+wire ce, ce_n, ce_2x;
 
-mbc5 mbc(
-    .vb_clk(clk),
-    .vb_a(gb_a[15:12]),
-    .vb_d(gb_dout),
-    .vb_wr(gb_wr),
-    .vb_rd(gb_rd),
-    .vb_rst(gb_reset),
-    .rom_a(mbc_rom_a),
-    .ram_a(mbc_ram_a),
-    .rom_cs_n(mbc_rom_cs_n),
-    .ram_cs_n(mbc_ram_cs_n)
+gb_clkgen clkgen (
+    .clk(clk_sys),
+    .reset(~sys_resetn),
+    .ce(ce),
+    .ce_n(ce_n),
+    .ce_2x(ce_2x)
 );
 
-// Translate Game Boy 16-bit address to 22-bit SDRAM address
-// ROM: 0x000000+ (bank bits [22:14] from MBC5, lower [13:0] from gb_a)
-// RAM: 0x200000+ (bank bits [16:13] from MBC5, lower [12:0] from gb_a)
-wire [21:0] gb_sdram_addr = ~mbc_rom_cs_n ? {mbc_rom_a, gb_a[13:0]} :
-                            ~mbc_ram_cs_n ? {5'b10000, mbc_ram_a, gb_a[12:0]} :
-                            22'd0;
-
-wire gb_sdram_rd = (~mbc_rom_cs_n | ~mbc_ram_cs_n) & gb_rd;
-wire gb_sdram_wr = ~mbc_ram_cs_n & gb_wr;  // only cartridge RAM is writable
-
 ///////////////////////////
-// VerilogBoy Game Boy core
+// Controllers
 ///////////////////////////
 
-boy VerilogBoy(
-    .clk(clk),
-    .rst(gb_reset),
-    .phi(),
+wor [11:0] joy1_btns, joy2_btns;
+
+`ifndef VERILATOR
+`ifdef CONTROLLER_SNES
+controller_snes #(.FREQ(63_000_000)) joy1_snes (
+    .clk(clk_sys), .resetn(sys_resetn), .buttons(joy1_btns),
+    .joy_strb(joy1_strb), .joy_clk(joy1_clk), .joy_data(joy1_data)
+);
+controller_snes #(.FREQ(63_000_000)) joy2_snes (
+    .clk(clk_sys), .resetn(sys_resetn), .buttons(joy2_btns),
+    .joy_strb(joy2_strb), .joy_clk(joy2_clk), .joy_data(joy2_data)
+);
+`endif
+
+`ifdef CONTROLLER_DS2
+controller_ds2 #(.FREQ(63_000_000)) joy1_ds2 (
+    .clk(clk_sys), .snes_buttons(joy1_btns),
+    .ds_clk(ds_clk), .ds_miso(ds_miso), .ds_mosi(ds_mosi), .ds_cs(ds_cs)
+);
+controller_ds2 #(.FREQ(63_000_000)) joy2_ds2 (
+   .clk(clk_sys), .snes_buttons(joy2_btns),
+   .ds_clk(ds_clk2), .ds_miso(ds_miso2), .ds_mosi(ds_mosi2), .ds_cs(ds_cs2)
+);
+`endif
+`endif
+
+///////////////////////////
+// Game Boy Core
+///////////////////////////
+
+reg gb_reset = 1;
+
+// GB core signals
+wire [14:0] gb_ext_bus_addr;
+wire        gb_ext_bus_a15;
+wire        gb_cart_rd, gb_cart_wr;
+wire [7:0]  gb_cart_do;
+wire [7:0]  gb_cart_di;
+wire        gb_cart_oe;
+wire        gb_nCS;
+wire [15:0] gb_audio_l, gb_audio_r;
+wire        gb_lcd_clkena;
+wire [14:0] gb_lcd_data;
+wire [1:0]  gb_lcd_data_gb;
+wire [1:0]  gb_lcd_mode;
+wire        gb_lcd_on;
+wire        gb_lcd_vsync;
+wire [1:0]  gb_joy_p54;
+wire        gb_speed;
+wire        gb_DMA_on;
+
+// GB joypad protocol: active-low button state
+// joy_p54[0]=0: read buttons {Start, Select, B, A}
+// joy_p54[1]=0: read directions {Down, Up, Left, Right}
+// SNES joy1_btns: [11:0] = R L X A Right Left Down Up Start Select Y B
+wire [3:0] gb_joy_din = ~(
+    ({4{~gb_joy_p54[0]}} & {joy1_btns[3], joy1_btns[2], joy1_btns[0], joy1_btns[8]}) |
+    ({4{~gb_joy_p54[1]}} & {joy1_btns[5], joy1_btns[4], joy1_btns[6], joy1_btns[7]})
+);
+
+gb gameboy (
+    .reset(gb_reset),
+    .clk_sys(clk_sys),
+    .ce(ce), .ce_n(ce_n), .ce_2x(ce_2x),
+    .isGBC(1'b0), .isSGB(1'b0), .megaduck(1'b0),
     // Cartridge interface
-    .a(gb_a),
-    .dout(gb_dout),
-    .din(gb_din),
-    .wr(gb_wr),
-    .rd(gb_rd),
-    // Keyboard input
-    .key(gb_key),
-    // LCD output
-    .hs(gameboy_hs),
-    .vs(gameboy_vs),
-    .cpl(gameboy_cpl),
-    .pixel(gameboy_pixel),
-    .valid(gameboy_valid),
-    // Sound output
-    .left(gameboy_left),
-    .right(gameboy_right),
-    // Debug
-    .done(),
-    .fault()
+    .ext_bus_addr(gb_ext_bus_addr), .ext_bus_a15(gb_ext_bus_a15),
+    .cart_rd(gb_cart_rd), .cart_wr(gb_cart_wr),
+    .cart_do(gb_cart_do), .cart_di(gb_cart_di), .cart_oe(gb_cart_oe),
+    .nCS(gb_nCS),
+    // Audio
+    .audio_l(gb_audio_l), .audio_r(gb_audio_r),
+    // Video
+    .lcd_clkena(gb_lcd_clkena), .lcd_data(gb_lcd_data),
+    .lcd_data_gb(gb_lcd_data_gb), .lcd_mode(gb_lcd_mode),
+    .lcd_on(gb_lcd_on), .lcd_vsync(gb_lcd_vsync),
+    // Joypad
+    .joy_p54(gb_joy_p54), .joy_din(gb_joy_din),
+    .speed(gb_speed), .DMA_on(gb_DMA_on),
+    // Serial — stub
+    .sc_int_clock2(), .serial_clk_in(1'b1),
+    .serial_clk_out(), .serial_data_in(1'b1), .serial_data_out()
 );
 
 ///////////////////////////
-// Loader buffering
+// Cartridge / MBC
 ///////////////////////////
 
-reg loader_write_mem;
-reg [7:0] loader_write_data_mem;
-reg [21:0] loader_addr_mem;
-reg loader_write_r;
+wire ce_cpu = gb_speed ? ce_2x : ce;
 
-always @(posedge clk) begin
-    loader_write_mem <= 0;
-    loader_write_r <= loader_write;
+wire [22:0] mbc_addr;
+wire        cart_ready;
+wire        cart_cram_rd, cart_cram_wr;
+wire [7:0]  cart_ram_size;
+wire        cart_has_save;
+wire        cart_isGBC_game, cart_isSGB_game;
+wire        cart_ioctl_wait;
+wire        cart_dn_write;
+wire [16:0] cart_cram_addr;
+wire [7:0]  cart_cram_wdata;
+wire [7:0]  sdram_dout_b;
 
-    loader_write_mem <= loader_write || loader_write_r;   // width 2
-    if (loader_write) begin
-        loader_addr_mem <= loader_addr;
-        loader_write_data_mem <= loader_write_data;
+reg  [15:0] cart_ioctl_dout;
+reg  [24:0] cart_ioctl_addr;
+reg         cart_ioctl_wr;
+
+cart_top cart (
+    .reset(gb_reset),
+    .clk_sys(clk_sys),
+    .ce_cpu(ce_cpu), .ce_cpu2x(ce_2x), .speed(gb_speed),
+    .megaduck(1'b0), .mapper_sel(3'd0),
+    // GB core interface
+    .cart_addr(gb_ext_bus_addr), .cart_a15(gb_ext_bus_a15),
+    .cart_rd(gb_cart_rd), .cart_wr(gb_cart_wr),
+    .cart_do(gb_cart_do), .cart_di(gb_cart_di), .cart_oe(gb_cart_oe),
+    .nCS(gb_nCS),
+    // ROM address output
+    .mbc_addr(mbc_addr),
+    .dn_write(cart_dn_write), .cart_ready(cart_ready),
+    .cram_rd(cart_cram_rd), .cram_wr(cart_cram_wr),
+    // ROM loading
+    .cart_download(loading),
+    .ram_mask_file(), .ram_size(cart_ram_size),
+    .has_save(cart_has_save),
+    .isGBC_game(cart_isGBC_game), .isSGB_game(cart_isSGB_game),
+    .ioctl_download(loading),
+    .ioctl_wr(cart_ioctl_wr), .ioctl_addr(cart_ioctl_addr),
+    .ioctl_dout(cart_ioctl_dout), .ioctl_wait(cart_ioctl_wait),
+    .img_size({39'd0, loader_byte_cnt}),
+    .rom_di(sdram_dout_b),
+    // Analog / RTC — stubbed
+    .joystick_analog_0(16'd0),
+    .ce_32k(1'b0), .RTC_time(33'd0),
+    .RTC_timestampOut(), .RTC_savedtimeOut(), .RTC_inuse(),
+    // External CRAM (via SDRAM)
+    .cram_addr(cart_cram_addr), .cram_wdata(cart_cram_wdata),
+    .cram_rdata(sdram_dout_b),
+    .rumbling()
+);
+
+///////////////////////////
+// ROM Loader
+///////////////////////////
+
+wire        loading;
+wire [7:0]  loader_do;
+wire        loader_do_valid;
+
+reg  [24:0] loader_byte_cnt;
+reg  [7:0]  loader_byte_buf;
+reg         loader_byte_toggle;
+reg         loading_r;
+
+// SDRAM write buffer for loader
+reg  [3:0]  loader_wr_cnt;
+wire        loader_wr_active = |loader_wr_cnt;
+reg  [7:0]  loader_data_buf;
+reg  [21:0] loader_addr_buf;
+
+always @(posedge clk_sys) loading_r <= loading;
+
+always @(posedge clk_sys) begin
+    cart_ioctl_wr <= 0;
+
+    if (loader_wr_cnt > 0)
+        loader_wr_cnt <= loader_wr_cnt - 1;
+
+    if (~sys_resetn | (~loading & ~loading_r)) begin
+        loader_byte_cnt <= 0;
+        loader_byte_toggle <= 0;
+        loader_wr_cnt <= 0;
+    end else if (loading & loader_do_valid & ~loader_wr_active) begin
+        // Write byte to SDRAM
+        loader_data_buf <= loader_do;
+        loader_addr_buf <= loader_byte_cnt[21:0];
+        loader_wr_cnt <= 4'd10; // hold for 10 cycles (> 6-cycle SDRAM pipeline)
+
+        // Buffer pairs for cart_top ioctl (16-bit header parsing)
+        if (!loader_byte_toggle) begin
+            loader_byte_buf <= loader_do;
+            loader_byte_toggle <= 1;
+        end else begin
+            cart_ioctl_dout <= {loader_do, loader_byte_buf};
+            cart_ioctl_addr <= {loader_byte_cnt[24:1], 1'b0};
+            cart_ioctl_wr <= 1;
+            loader_byte_toggle <= 0;
+        end
+
+        loader_byte_cnt <= loader_byte_cnt + 1;
     end
 end
 
 ///////////////////////////
-// SDRAM arbiter
+// SDRAM
 ///////////////////////////
 
+wire sdram_busy;
+reg  clkref;
+
+always @(posedge clk_sys) begin
+    if (ce) clkref <= ~clkref;
+end
+
+// CRAM vs ROM address mux (mutually exclusive from CPU)
+wire cram_active = cart_cram_rd | cart_cram_wr;
+wire [21:0] gb_sdram_addr = cram_active ? {5'b10000, cart_cram_addr} : mbc_addr[21:0];
+
+// IOSys RISC-V softcore
+wire        rv_valid;
+reg         rv_ready;
+wire [22:0] rv_addr;
+wire [31:0] rv_wdata;
+wire [3:0]  rv_wstrb;
+reg  [15:0] rv_dout0;
+wire [15:0] rv_dout;
+wire [31:0] rv_rdata = {rv_dout, rv_dout0};
+reg         rv_valid_r;
+reg         rv_word;
+reg         rv_req;
+wire        rv_req_ack;
+reg  [1:0]  rv_ds;
+reg         rv_new_req;
+
 sdram_nes sdram_arbiter (
-    .clk(fclk), .clkref(clkref), .resetn(sys_resetn), .busy(sdram_busy),
+    .clk(clk_sys), .clkref(clkref), .resetn(sys_resetn), .busy(sdram_busy),
 
     .SDRAM_DQ(IO_sdram_dq), .SDRAM_A(O_sdram_addr), .SDRAM_BA(O_sdram_ba),
     .SDRAM_nCS(O_sdram_cs_n), .SDRAM_nWE(O_sdram_wen_n), .SDRAM_nRAS(O_sdram_ras_n),
     .SDRAM_nCAS(O_sdram_cas_n), .SDRAM_CKE(O_sdram_cke), .SDRAM_DQM(O_sdram_dqm),
 
-    // Port A — unused (VerilogBoy handles VRAM internally)
+    // Port A — unused
     .addrA(22'd0), .weA(1'b0), .dinA(8'd0),
     .oeA(1'b0), .doutA(),
 
-    // Port B — Game Boy external bus + ROM loader
-    .addrB(loading ? loader_addr_mem : gb_sdram_addr),
-    .weB(loader_write_mem || gb_sdram_wr),
-    .dinB(loading ? loader_write_data_mem : gb_dout),
-    .oeB(~loading & gb_sdram_rd),
-    .doutB(gb_din),
+    // Port B — ROM/CRAM (gameplay) or loader writes
+    .addrB(loading ? loader_addr_buf : gb_sdram_addr),
+    .weB(loading ? loader_wr_active : cart_cram_wr),
+    .dinB(loading ? loader_data_buf : cart_cram_wdata),
+    .oeB(~loading & gb_cart_rd),
+    .doutB(sdram_dout_b),
 
-    // IOSys RISC-V softcore
+    // RISC-V softcore
     .rv_addr({rv_addr[20:2], rv_word}),
     .rv_din(rv_word ? rv_wdata[31:16] : rv_wdata[15:0]),
     .rv_ds(rv_ds), .rv_dout(rv_dout),
@@ -293,31 +382,13 @@ sdram_nes sdram_arbiter (
 );
 
 ///////////////////////////
-// ROM loader
+// GB Reset
 ///////////////////////////
 
-GameLoader loader(
-    .clk(clk), .reset(~sys_resetn | loader_reset), .downloading(loading),
-    .filetype(8'd0), .is_bios(1'b0), .invert_mirroring(1'b0),
-    .indata(loader_do), .indata_clk(loader_do_valid),
-
-    .mem_addr(loader_addr), .mem_data(loader_write_data), .mem_write(loader_write),
-    .bios_download(),
-    .mapper_flags(loader_flags), .busy(loader_busy), .done(loader_done),
-    .error(loader_fail), .rom_loaded(),
-    .o_mapper()
-);
-
-///////////////////////////
-// Clock ref and reset
-///////////////////////////
-
-always @(posedge clk) begin
-    clkref <= ~clkref;
-    if (~loading && loading_r) begin
+always @(posedge clk_sys) begin
+    if (~loading && loading_r)
         gb_reset <= 0;
-        clkref <= 1;
-    end else if (loading && ~loading_r)
+    else if (loading && ~loading_r)
         gb_reset <= 1;
     if (~sys_resetn)
         gb_reset <= 1;
@@ -330,7 +401,7 @@ end
 `ifdef VERILATOR
 
 GameData game_data(
-    .clk(clk), .reset(~sys_resetn), .downloading(loading),
+    .clk(clk_sys), .reset(~sys_resetn), .downloading(loading),
     .odata(loader_do), .odata_clk(loader_do_valid));
 
 `else
@@ -342,15 +413,16 @@ wire [15:0] overlay_color;
 
 // HDMI output
 gameboy2hdmi u_hdmi(
-    .clk(clk),
+    .clk(clk_sys),
     .resetn(sys_resetn),
-    .gameboy_hs(gameboy_hs),
-    .gameboy_vs(gameboy_vs),
-    .gameboy_cpl(gameboy_cpl),
-    .gameboy_pixel(gameboy_pixel),
-    .gameboy_valid(gameboy_valid),
-    .gameboy_left(gameboy_left),
-    .gameboy_right(gameboy_right),
+    // MiSTer LCD interface
+    .lcd_clkena(gb_lcd_clkena),
+    .lcd_data(gb_lcd_data_gb),
+    .lcd_vsync(gb_lcd_vsync),
+    // Audio (MiSTer: signed 16-bit)
+    .audio_l(gb_audio_l),
+    .audio_r(gb_audio_r),
+    // Config
     .i_reg_aspect_ratio(1'b0),
     .overlay(overlay),
     .overlay_x(overlay_x),
@@ -372,7 +444,7 @@ localparam RV_WAIT1 = 3'd3;
 localparam RV_DATA1 = 3'd4;
 reg [2:0]   rvst;
 
-always @(posedge clk) begin
+always @(posedge clk_sys) begin
     if (~sys_resetn) begin
         rvst <= RV_IDLE_REQ0;
         rv_ready <= 0;
@@ -446,9 +518,9 @@ always @(posedge clk) begin
 end
 
 // IOSys menu and ROM loading
-iosys #(.COLOR_LOGO(15'b01100_00000_01000), .CORE_ID(3), .FREQ(4_000_000))
+iosys #(.COLOR_LOGO(15'b01100_00000_01000), .CORE_ID(3), .FREQ(63_000_000))
     iosys (
-    .clk(clk), .hclk(hclk), .resetn(sys_resetn),
+    .clk(clk_sys), .hclk(hclk), .resetn(sys_resetn),
 
     .overlay(overlay), .overlay_x(overlay_x), .overlay_y(overlay_y),
     .overlay_color(overlay_color),
@@ -471,7 +543,7 @@ iosys #(.COLOR_LOGO(15'b01100_00000_01000), .CORE_ID(3), .FREQ(4_000_000))
 
     .o_reg_enhanced_apu(),
 
-    // Wishbone — unused (no cheat wizard)
+    // Wishbone — unused
     .i_wb_ack(1'b0),
     .i_wb_stall(1'b0),
     .i_wb_idata(32'd0),
@@ -479,7 +551,6 @@ iosys #(.COLOR_LOGO(15'b01100_00000_01000), .CORE_ID(3), .FREQ(4_000_000))
     .o_wb_cyc(),
     .o_wb_stb(),
     .o_wb_we(),
-    .o_wb_err(1'b0),
     .o_wb_addr(),
     .o_wb_odata(),
     .o_wb_sel(),
@@ -492,34 +563,11 @@ iosys #(.COLOR_LOGO(15'b01100_00000_01000), .CORE_ID(3), .FREQ(4_000_000))
     .o_reg_load_bsram()
 );
 
-// Controller input
-`ifdef CONTROLLER_SNES
-controller_snes joy1_snes (
-    .clk(clk), .resetn(sys_resetn), .buttons(joy1_btns),
-    .joy_strb(joy1_strb), .joy_clk(joy1_clk), .joy_data(joy1_data)
-);
-controller_snes joy2_snes (
-    .clk(clk), .resetn(sys_resetn), .buttons(joy2_btns),
-    .joy_strb(joy2_strb), .joy_clk(joy2_clk), .joy_data(joy2_data)
-);
 `endif
 
-`ifdef CONTROLLER_DS2
-controller_ds2 joy1_ds2 (
-    .clk(clk), .snes_buttons(joy1_btns),
-    .ds_clk(ds_clk), .ds_miso(ds_miso), .ds_mosi(ds_mosi), .ds_cs(ds_cs)
-);
-controller_ds2 joy2_ds2 (
-   .clk(clk), .snes_buttons(joy2_btns),
-   .ds_clk(ds_clk2), .ds_miso(ds_miso2), .ds_mosi(ds_mosi2), .ds_cs(ds_cs2)
-);
-`endif
-
-`endif
-
-// LED: heartbeat + ROM loaded indicator
+// LED: heartbeat + loading indicator
 reg [23:0] led_cnt;
-always @(posedge clk) led_cnt <= led_cnt + 1;
-assign led = {~loader_done, led_cnt[23]};
+always @(posedge clk_sys) led_cnt <= led_cnt + 1;
+assign led = {loading, led_cnt[23]};
 
 endmodule

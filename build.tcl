@@ -41,38 +41,46 @@ if {$dev eq "nano20k"} {
     error "Unknown device $dev"
 }
 
-# VerilogBoy Game Boy core
-add_file -type verilog "VerilogBoy/rtl/boy.v"
-add_file -type verilog "VerilogBoy/rtl/cpu.v"
-add_file -type verilog "VerilogBoy/rtl/alu.v"
-add_file -type verilog "VerilogBoy/rtl/control.v"
-add_file -type verilog "VerilogBoy/rtl/regfile.v"
-add_file -type verilog "VerilogBoy/rtl/ppu.v"
-add_file -type verilog "VerilogBoy/rtl/dma.v"
-add_file -type verilog "VerilogBoy/rtl/timer.v"
-add_file -type verilog "VerilogBoy/rtl/serial.v"
-add_file -type verilog "VerilogBoy/rtl/sound.v"
-add_file -type verilog "VerilogBoy/rtl/sound_square.v"
-add_file -type verilog "VerilogBoy/rtl/sound_wave.v"
-add_file -type verilog "VerilogBoy/rtl/sound_noise.v"
-add_file -type verilog "VerilogBoy/rtl/sound_channel_mix.v"
-add_file -type verilog "VerilogBoy/rtl/sound_length_ctr.v"
-add_file -type verilog "VerilogBoy/rtl/sound_vol_env.v"
-add_file -type verilog "VerilogBoy/rtl/brom.v"
-add_file -type verilog "VerilogBoy/rtl/singleport_ram.v"
-add_file -type verilog "VerilogBoy/rtl/singlereg.v"
-add_file -type verilog "VerilogBoy/rtl/clk_div.v"
-add_file -type verilog "VerilogBoy/rtl/edgedet.v"
-add_file -type verilog "VerilogBoy/rtl/common.v"
-add_file -type verilog "VerilogBoy/rtl/mbc5.v"
+# MiSTer Game Boy core — VHDL (order matters: packages first)
+add_file -type vhdl "src/gb/bus_savestates.vhd"
+add_file -type vhdl "src/gb/reg_savestates.vhd"
+add_file -type vhdl "src/gb/T80/T80_Pack.vhd"
+add_file -type vhdl "src/gb/T80/T80_ALU.vhd"
+add_file -type vhdl "src/gb/T80/T80_MCode.vhd"
+add_file -type vhdl "src/gb/T80/T80_Reg.vhd"
+add_file -type vhdl "src/gb/T80/T80.vhd"
+add_file -type vhdl "src/gb/T80/GBse.vhd"
+add_file -type vhdl "src/gb/gbc_snd.vhd"
+add_file -type verilog "src/gb/dpram.v"
+add_file -type vhdl "src/gb/spram.vhd"
+
+# MiSTer Game Boy core — Verilog
+add_file -type verilog "src/gb/gb.v"
+add_file -type verilog "src/gb/video.v"
+add_file -type verilog "src/gb/sprites.v"
+add_file -type verilog "src/gb/sprites_extra.v"
+add_file -type verilog "src/gb/sprites_extra_store.v"
+add_file -type verilog "src/gb/timer.v"
+add_file -type verilog "src/gb/link.v"
+add_file -type verilog "src/gb/hdma.v"
+add_file -type verilog "src/gb/cart.v"
+add_file -type verilog "src/gb/megaswizzle.sv"
+
+# MiSTer Game Boy mappers (MBC1/MBC2/MBC3/MBC5 only)
+add_file -type verilog "src/gb/mappers/mappers.v"
+add_file -type verilog "src/gb/mappers/mbc1.v"
+add_file -type verilog "src/gb/mappers/mbc2.v"
+add_file -type verilog "src/gb/mappers/mbc3.v"
+add_file -type verilog "src/gb/mappers/mbc5.v"
+
+# Clock enable generator
+add_file -type verilog "src/gb_clkgen.v"
 
 # GBTang top-level and peripherals
 add_file -type verilog "src/nestang_top.sv"
 add_file -type verilog "src/gameboy2hdmi.sv"
 add_file -type verilog "src/sdram_nes.v"
-add_file -type verilog "src/game_loader.v"
 add_file -type verilog "src/compat.v"
-add_file -type verilog "src/dpram.v"
 add_file -type verilog "src/hw_uart.v"
 add_file -type verilog "src/uart_tx_V2.v"
 add_file -type verilog "src/autofire.v"
@@ -109,7 +117,7 @@ add_file -type verilog "src/iosys/textdisp.v"
 set_option -synthesis_tool gowinsynthesis
 set_option -top_module nestang_top
 set_option -verilog_std sysv2017
-set_option -rw_check_on_ram 1
+set_option -rw_check_on_ram 0
 set_option -use_mspi_as_gpio 1
 set_option -use_ready_as_gpio 1
 set_option -use_done_as_gpio 1
