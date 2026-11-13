@@ -78,7 +78,7 @@ wire reset_ss = reset_r;
 wire boot_rom_enabled = 1'b0; // Boot ROM disabled - games boot directly
 
 reg [1:0] ff4c_key0; // GBC DMG mode register
-wire isGBC_mode = !ff4c_key0 | boot_rom_enabled;
+wire isGBC_mode = isGBC & (!ff4c_key0 | boot_rom_enabled);
 
 wire [15:0] cpu_addr;
 wire [7:0] cpu_do;
@@ -219,6 +219,8 @@ wire cpu_iorq_n;
 wire cpu_m1_n;
 wire cpu_mreq_n;
 
+// Gated clocks for sub-modules that still expect them (video.v negedge clk, etc.)
+// For gb.v internal registers, use clock-enable pattern on clk_sys instead.
 wire clk = clk_sys & ce;
 
 wire ce_cpu = cpu_speed ? ce_2x:ce;
@@ -230,9 +232,9 @@ wire cpu_clken = ~hdma_cpu_stop & ce_cpu;
 
 reg reset_r  = 1;
 
-//sync reset with clock
-always  @ (posedge clk) begin
-	reset_r <= reset;
+// Sync reset with ce — use clock-enable on clk_sys (avoids Gowin gated-clock issues)
+always @(posedge clk_sys) begin
+	if (ce) reset_r <= reset;
 end
 
 reg old_cpu_wr_n;

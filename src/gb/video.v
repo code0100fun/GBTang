@@ -70,11 +70,11 @@ module video (
 );
 
 // Savestates stripped — constant default values
-wire [60:0] SS_Video1 = 61'd0;
+wire [60:0] SS_Video1 = 61'h04880000; // LCDC=0x91 at bits[26:19] (DMG post-boot: LCD on, BG on)
 wire [60:0] SS_Video1_BACK;  // dead code, kept to avoid removing all _BACK assigns
 wire [63:0] SS_Video2 = 64'h00000000FFFFFC00;
 wire [63:0] SS_Video2_BACK;
-wire [63:0] SS_Video3 = 64'd0;
+wire [63:0] SS_Video3 = 64'h00000000_90000041; // v_cnt=144 (VBlank), vblank_l=1, vblank_t=1
 wire [63:0] SS_Video3_BACK;
 wire [63:0] SS_BPAL [7:0];
 wire [63:0] SS_BPAL_BACK [7:0];
@@ -391,7 +391,7 @@ endgenerate
 // Use negedge on some registers to pass tests
 always @(negedge clk) begin
 	if(reset) begin
-		lcdc      <= SS_Video1[26:19]; // 8'h00;  // screen must be off since dmg rom writes to vram
+		lcdc      <= 8'h91; // DMG post-boot: LCD on, BG on (was SS_Video1[26:19])
 		lyc_r_dmg <= SS_Video2[61:54]; // 8'h00;
 	end else if (ce_cpu) begin
 		if(cpu_sel_reg && cpu_wr) begin

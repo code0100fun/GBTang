@@ -57,7 +57,7 @@ module SPI_Master
   wire w_CPOL;     // Clock polarity
   wire w_CPHA;     // Clock phase
 
-  reg [$clog2(CLKS_PER_HALF_BIT*2)-1:0] r_SPI_Clk_Count;
+  reg [7:0] r_SPI_Clk_Count;  // wide enough for any CLKS_PER_HALF_BIT (avoids $clog2 issues)
   reg r_SPI_Clk;
   reg [4:0] r_SPI_Clk_Edges;
   reg r_Leading_Edge;

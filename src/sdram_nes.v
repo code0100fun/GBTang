@@ -41,6 +41,7 @@ module sdram_nes #(
 	input             clk,        // sdram clock
 	input             resetn,
     input             clkref,
+    input             loading,    // ROM loading mode (bypass weB edge detection)
     output reg busy,
 
 	input [21:0]      addrA,      // 4MB, bank 0/1
@@ -254,6 +255,9 @@ always @(posedge clk) begin
                 if (next_port[0] == PORT_B) begin
                     oeB_d <= oeB; weB_d <= weB;
                 end
+                // During loading, reset weB_d so each cycle[0] with weB high
+                // triggers reqB. Duplicate writes are harmless (same addr/data).
+                if (loading) weB_d <= 1'b0;
 	    		{ we_latch[0], oe_latch[0] } <= { next_we[0], next_oe[0] };
     			addr_latch[0] <= next_addr[0];
                 SDRAM_BA <= next_addr[0][21];       // bank 0 or 1

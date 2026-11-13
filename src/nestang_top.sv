@@ -285,29 +285,34 @@ reg  [7:0]  loader_byte_buf;
 reg         loader_byte_toggle;
 reg         loading_r;
 
-// SDRAM write buffer for loader
-reg  [3:0]  loader_wr_cnt;
-wire        loader_wr_active = |loader_wr_cnt;
+// Loader FIFO: bridges iosys byte rate (every 4 clks) to SDRAM rate (every 6 clks).
+// With sdram_nes loading=1, weB is level-sensitive (no edge detection needed),
+// so we just hold weB high while FIFO has data, and SDRAM writes at each cycle[0].
+reg  [7:0]  ldr_fifo_data [0:7];
+reg  [21:0] ldr_fifo_addr [0:7];
+reg  [2:0]  ldr_fifo_wptr;
+reg  [2:0]  ldr_fifo_rptr;
+wire        ldr_fifo_empty = (ldr_fifo_wptr == ldr_fifo_rptr);
+
+// SDRAM write output from FIFO drain
 reg  [7:0]  loader_data_buf;
 reg  [21:0] loader_addr_buf;
+wire        loader_wr_active = ~ldr_fifo_empty;
 
 always @(posedge clk_sys) loading_r <= loading;
 
+// FIFO input: accept every byte from iosys immediately
 always @(posedge clk_sys) begin
     cart_ioctl_wr <= 0;
-
-    if (loader_wr_cnt > 0)
-        loader_wr_cnt <= loader_wr_cnt - 1;
 
     if (~sys_resetn | (~loading & ~loading_r)) begin
         loader_byte_cnt <= 0;
         loader_byte_toggle <= 0;
-        loader_wr_cnt <= 0;
-    end else if (loading & loader_do_valid & ~loader_wr_active) begin
-        // Write byte to SDRAM
-        loader_data_buf <= loader_do;
-        loader_addr_buf <= loader_byte_cnt[21:0];
-        loader_wr_cnt <= 4'd10; // hold for 10 cycles (> 6-cycle SDRAM pipeline)
+        ldr_fifo_wptr <= 0;
+    end else if (loading & loader_do_valid) begin
+        ldr_fifo_data[ldr_fifo_wptr] <= loader_do;
+        ldr_fifo_addr[ldr_fifo_wptr] <= loader_byte_cnt[21:0];
+        ldr_fifo_wptr <= ldr_fifo_wptr + 1;
 
         // Buffer pairs for cart_top ioctl (16-bit header parsing)
         if (!loader_byte_toggle) begin
@@ -321,6 +326,29 @@ always @(posedge clk_sys) begin
         end
 
         loader_byte_cnt <= loader_byte_cnt + 1;
+    end
+end
+
+// FIFO output: hold each byte for 7 cycles (>= 6-cycle SDRAM period) to guarantee
+// at least one cycle[0] captures it. With loading=1 in sdram_nes, weB_d is forced
+// to 0 so every cycle[0] with weB high writes (duplicate writes are harmless).
+reg [2:0] ldr_drain_cnt;
+always @(posedge clk_sys) begin
+    if (~sys_resetn | (~loading & ~loading_r)) begin
+        ldr_fifo_rptr <= 0;
+        ldr_drain_cnt <= 0;
+    end else if (!ldr_fifo_empty) begin
+        loader_data_buf <= ldr_fifo_data[ldr_fifo_rptr];
+        loader_addr_buf <= ldr_fifo_addr[ldr_fifo_rptr];
+        if (ldr_drain_cnt == 3'd6) begin
+            // Held for 7 cycles (0..6), advance to next byte
+            ldr_fifo_rptr <= ldr_fifo_rptr + 1;
+            ldr_drain_cnt <= 0;
+        end else begin
+            ldr_drain_cnt <= ldr_drain_cnt + 1;
+        end
+    end else begin
+        ldr_drain_cnt <= 0;
     end
 end
 
@@ -356,7 +384,7 @@ reg  [1:0]  rv_ds;
 reg         rv_new_req;
 
 sdram_nes sdram_arbiter (
-    .clk(clk_sys), .clkref(clkref), .resetn(sys_resetn), .busy(sdram_busy),
+    .clk(clk_sys), .clkref(clkref), .resetn(sys_resetn), .loading(loading), .busy(sdram_busy),
 
     .SDRAM_DQ(IO_sdram_dq), .SDRAM_A(O_sdram_addr), .SDRAM_BA(O_sdram_ba),
     .SDRAM_nCS(O_sdram_cs_n), .SDRAM_nWE(O_sdram_wen_n), .SDRAM_nRAS(O_sdram_ras_n),
@@ -364,7 +392,7 @@ sdram_nes sdram_arbiter (
 
     // Port A — unused
     .addrA(22'd0), .weA(1'b0), .dinA(8'd0),
-    .oeA(1'b0), .doutA(),
+    .oeA(1'b0), .doutA(dbg_sdram_dout),
 
     // Port B — ROM/CRAM (gameplay) or loader writes
     .addrB(loading ? loader_addr_buf : gb_sdram_addr),
@@ -415,10 +443,10 @@ wire [15:0] overlay_color;
 gameboy2hdmi u_hdmi(
     .clk(clk_sys),
     .resetn(sys_resetn),
-    // MiSTer LCD interface
-    .lcd_clkena(gb_lcd_clkena),
+    // MiSTer LCD interface (gate during reset so overlay menu works)
+    .lcd_clkena(gb_lcd_clkena & ~gb_reset),
     .lcd_data(gb_lcd_data_gb),
-    .lcd_vsync(gb_lcd_vsync),
+    .lcd_vsync(gb_lcd_vsync & ~gb_reset),
     // Audio (MiSTer: signed 16-bit)
     .audio_l(gb_reset ? 16'd0 : gb_audio_l),
     .audio_r(gb_reset ? 16'd0 : gb_audio_r),
@@ -563,13 +591,26 @@ iosys #(.COLOR_LOGO(15'b01100_00000_01000), .CORE_ID(1), .FREQ(63_000_000))
 
 `endif
 
-// LED debug: LED active-low on Tang Nano 20K
-// LED0 (led[0]): RV activity (blinks if PicoRV32 is running)
-// LED1 (led[1]): flash_loaded (ON=loaded, OFF=not loaded)
-// Both LEDs alternate-blink at ~1Hz to confirm new bitstream
-wire flash_loaded_dbg, rv_active_dbg;
-reg [25:0] verify_cnt;
-always @(posedge clk_sys) verify_cnt <= verify_cnt + 1;
-assign led = ~{flash_loaded_dbg ^ verify_cnt[25], rv_active_dbg ^ verify_cnt[25]};
+// Port A — unused (was debug, now freed)
+wire [7:0] dbg_sdram_dout; // keep wire for port A doutA connection
+
+// First-address diagnostic LEDs
+// Capture mbc_addr at the first cart_rd after reset
+// LED0 (pin 15): mbc_addr[8] — should be 1 for PC=0x0100
+// LED1 (pin 16): |mbc_addr[22:9] — should be 0 for PC=0x0100
+reg [22:0] dbg_first_mbc_addr;
+reg dbg_first_addr_captured;
+
+always @(posedge clk_sys) begin
+    if (gb_reset) begin
+        dbg_first_addr_captured <= 0;
+    end else if (!dbg_first_addr_captured & gb_cart_rd) begin
+        dbg_first_mbc_addr <= mbc_addr;
+        dbg_first_addr_captured <= 1;
+    end
+end
+
+// LED active-low: ON when pin=0
+assign led = ~{|dbg_first_mbc_addr[22:9], dbg_first_mbc_addr[8]};
 
 endmodule

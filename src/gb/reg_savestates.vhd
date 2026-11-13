@@ -11,9 +11,10 @@ package pReg_savestates is
    -- cpu
    constant REG_SAVESTATE_GBSE            : regmap_type := (  0,   11,      0,        1, x"000000000000000F");
    constant REG_SAVESTATE_CPUREGS         : regmap_type := (  1,   63,      0,        1, x"0000000000000000");
-   constant REG_SAVESTATE_T80_1           : regmap_type := (  2,   61,      0,        1, x"0000000000000000");
-   constant REG_SAVESTATE_T80_2           : regmap_type := (  3,   50,      0,        1, x"00000000FFFF0000");
-   constant REG_SAVESTATE_T80_3           : regmap_type := (  4,   57,      0,        1, x"020000801FE0FFFF");
+   -- DMG post-boot defaults: PC=0x0100, ACC=0x01, SP=0xFFFE, F=0xB0
+   constant REG_SAVESTATE_T80_1           : regmap_type := (  2,   61,      0,        1, x"0000000000000100");
+   constant REG_SAVESTATE_T80_2           : regmap_type := (  3,   50,      0,        1, x"00000000FFFF0100");
+   constant REG_SAVESTATE_T80_3           : regmap_type := (  4,   57,      0,        1, x"020000801600FFFE");
    constant REG_SAVESTATE_T80_4           : regmap_type := (  5,   52,      0,        1, x"0001000000000000");
 
    -- components
@@ -23,7 +24,8 @@ package pReg_savestates is
 
    constant REG_SAVESTATE_Link            : regmap_type := (  8,   16,      0,        1, x"0000000000000000");
 
-   constant REG_SAVESTATE_Video1          : regmap_type := (  9,   60,      0,        1, x"0000000000000000");
+   -- DMG post-boot: LCDC=0x91 (LCD on, BG on) at bits [26:19]
+   constant REG_SAVESTATE_Video1          : regmap_type := (  9,   60,      0,        1, x"0000000004880000");
    constant REG_SAVESTATE_Video2          : regmap_type := ( 10,   63,      0,        1, x"00000000FFFFFC00");
    constant REG_SAVESTATE_BPalette        : regmap_type := ( 11,   63,      0,        8, x"0000000000000000");
    constant REG_SAVESTATE_OPalette        : regmap_type := ( 19,   63,      0,        8, x"0000000000000000");
